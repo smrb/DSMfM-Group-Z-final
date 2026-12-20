@@ -1,0 +1,56 @@
+# Overview and Motivation
+
+## Background and Motivation
+Trains are an important part of mobility in Switzerland. In 2025, trains covered 23.7 billion passenger-kilometres, 3% more than in 2024 and a new record for the third year in a row [@fso_passenger_transport]. SBB carried 1.43 million passengers per day, compared with 1.39 million in 2024, and international passenger transport grew by 6.5% [@federalcouncil_sbb_2025]. At the same time, SBB is working on many construction sites to maintain and improve the network [@federalcouncil_sbb_2025]. So there are more passengers, more trains and more works on the same tracks, and a small delay at one station can quickly affect the other trains of the line.
+
+Punctuality is an important indicator for a rail operator, because it affects the quality of the service and how the passengers see it. SBB counts a train as late when it arrives 3 minutes or more after the planned time. In 2025, punctuality reached a record of 94.1%, compared with 93.2% in 2024 [@federalcouncil_sbb_2025]. But the national figure hides differences between regions. Punctuality was 93.4% in French-speaking Switzerland and 92.1% in Ticino, where trains arrive late from Italy and where there are many construction works [@swissinfo_punctuality_2025]. Inside these regions, the conditions also vary strongly, from the mountains of Valais to the plains of the Gros-de-Vaud.
+
+The weather is also becoming more extreme. According to the Swiss climate scenarios CH2025, Switzerland has already warmed by 2.9°C since the pre-industrial period, more than twice the global average. Hot days are becoming more frequent, and heavy rain, like severe thunderstorms, will increase in all seasons [@federalcouncil_ch2025]. In summer 2024, for example, repeated storms caused severe floods in Valais, Ticino and Graubünden [@bafu_floods_2024]. These regions also have railway lines, so SBB has to adapt its network to these conditions to keep the trains on time.
+
+The official reports give the punctuality of the whole network or of large regions as a yearly average, but not by station or by day, which is what we need to see the effect of a weather event. In our project, we look at this more closely, with the data of each station for every day of 2025 and the data of the weather stations nearby.
+
+This is possible thanks to open data. The open data platform of Swiss public transport publishes the actual times of every stop on every day, and MeteoSwiss publishes the daily and hourly measurements of its stations. By combining the two, we can find the periods, stations and weather conditions where the network is the most vulnerable.
+
+
+## Project Goals
+Swiss trains are known for their punctuality, but a national average of 94% of trains on time hides very different situations from one line, one day or one hour to the next. We want to understand where and when the Swiss rail network is the most vulnerable to delays, and how much of this vulnerability comes from the weather. With a climate that becomes more extreme, this question will matter more and more for the operators and for the passengers. We want to go further than the official statistics, which only give yearly averages for the whole country or for large regions, and to see what happens at each station and on each day.
+
+For the scope of our project, we study all train stops in Switzerland during the whole year 2025. We keep trains only (no buses, trams or boats), Swiss stations only, and the Swiss train operators (SBB, BLS, SOB, RhB, …). Covering the whole country allows us to compare very different regions, from mountain lines to the busy lowland network, without relying on a boundary that has no railway or meteorological meaning. Covering a full year allows us to observe all seasons, from winter cold and snow to summer heat and thunderstorms.
+
+In the end, we want to be able to say how big the role of the weather really is, compared with the usual rhythm of the network. If the weather only explains a small part of the delays, this is also a useful result. It would mean that most delays come from the network itself, and that only some extreme days are caused by the weather. We also want to find out which stations and which situations are the most fragile, so that an operator knows where and when to prepare for bad weather. Finally, we want to present these results with simple figures and maps that can be understood without technical knowledge.
+
+# Related Work
+
+The work closest to ours is the Master's thesis of @cluet_2023 at EPFL. It uses the same open data as we do (the Ist-Daten and MeteoSwiss) and also counts a train as late from 3 minutes, but only for the line between Bern and Zurich, with one weather station in each city. On days with rain in both cities, the share of direct trains that arrive late is about 6 points higher than on a dry day, and about 9 points higher with snow. The delays need around 6 hours to go back to normal after the rain. The author also finds that the weather alone predicts the delay of a train badly, and proposes to extend the analysis to other lines and regions.
+
+Other Swiss studies look at the question from different sides. @leimenstoll_2026 also study the line between Zurich and Bern and find that very heavy rain makes the extreme delays longer, but not clearly the ordinary ones. @voumard_2018 collected more than 800 natural hazard events that hit Swiss roads and railways, most of them after long periods of rain. @buchel_2020 showed that a delay can travel from one train to the next and from one region to another, so the delay measured at a station does not always start there.
+
+Studies in other countries find the same weather variables but not always the same ranking. In Norway, @zakeri_2018 found that the snow depth and extreme cold explain punctuality best, while in Dublin @brazil_2017 found that rain is the main factor, especially with strong wind. In the Netherlands, @xia_2013 found that bad weather explains only a small part of all the disturbances.
+
+Our project looks at the whole country instead of one line. We use around 1,500 stations of all the Swiss train operators, including the mountain lines, and the weather of the nearest MeteoSwiss station for each of them. We use classes of rain and snow instead of a simple yes or no, and we compare each station with itself in the same month, so that a line that is always late is not mistaken for an effect of the weather.
+
+For the methods, we follow the material of the course Data Science Methods for Management [@vialfont_2026] for the data cleaning, the regression, the train and test split, the clustering with the elbow method and the silhouette score, and the PCA.
+
+# Research Questions
+Our main research question is the following.
+
+To what extent are train delays in Switzerland linked to current weather conditions, once their usual patterns in time and space are taken into account?
+
+Sub-questions 1 and 2 describe the usual patterns of delays in time and space, and sub-questions 3 and 4 then measure how the weather adds to these patterns.
+
+- Question 1: How does the delay rate vary according to the hour, the day of the week and the month?
+- Question 2: Which stations and operators concentrate the most delays?
+- Question 3: Does the weather (precipitation, wind, temperature, snow) increase the delay rate, and from which intensity?
+- Question 4: Is the effect of the weather stronger during peak hours (6 to 9 am and 4 to 7 pm on weekdays) than during off-peak hours, and in mountain areas (above 800 m) than in the lowlands?
+
+## How the questions and the project evolved {#sec-evolution}
+
+Compared with our proposal, we changed a few things.
+
+We study the whole of Switzerland instead of French-speaking Switzerland. In the feedback on our proposal, it was pointed out that a region like Romandie has no real meaning for the weather, because the weather does not stop at the language border. At first we wanted to reduce the data to stay feasible, but by saving each month as a compact Parquet file, we could keep the whole country. This also allows us to compare very different regions, from the mountains to the lowlands. This is why we removed "Western" from the title.
+
+We also use the whole year 2025 instead of 4 months. Thanks to the Parquet files, we could keep all the 12 months of the same year instead of one month per season. This gives us every season and also the special events, like storm Benjamin in October 2025 [@swissinfo_benjamin_2025].
+
+We use both daily and hourly weather. Most of the analysis uses the daily weather, because a station has only around 5 stops in one hour (so the hourly delay rate is very noisy), because the delays last a few hours after the rain and stay in the same day in a daily table, and because the snow is only measured once a day. The hourly weather is used to check the timing of the effects (@sec-hourly).
+
+For question 2, we compare operators instead of axes. We don't have the lines in our summarised data, so we compare the stations and the operators instead. We also dropped the comparison of the big hubs in question 4, because the EDA showed that the big stations are not the ones with the most delays. We focus on peak hours and on mountain areas instead. Following the feedback, we also reformulated our main research question, to make clear that we look at the effect of the weather once the usual patterns in time and space are taken into account.

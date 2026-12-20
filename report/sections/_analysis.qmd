@@ -1,0 +1,737 @@
+# Modeling {#sec-methods}
+
+In the EDA we looked at the weather variables one by one. But the rain, the wind and the temperature often change at the same time, and the delays also depend a lot on the day of the week, the month and the station. Each model of this chapter has its own role. The simple regression (@sec-reg-simple) is a starting point and shows why we have to take the station into account. The regression within each station (@sec-reg-fe) is our main model and measures the effect of each kind of weather. The clustering of the days (@sec-clustering) finds the types of bad weather days without choosing the thresholds ourselves, and we use these types in @sec-q4. The clustering of the stations (@sec-station-clusters) looks at the delay profile of the stations, and not only at their level of delays. Then we compare the peak hours with the other hours and the mountains with the lowlands (@sec-q4), and last, the hourly weather (@sec-hourly) shows when the delays happen and how long they last after the rain. We put the results together to answer the research questions in the next chapter.
+
+Most of our results compare bad weather with a calm reference at the same station, that is days or hours without rain and with little wind. The exact definition of this reference changes a bit with the method, and we give it each time.
+
+## Simple linear regression {#sec-reg-simple}
+
+In the model, we try to explain the delay rate of a station on one day with the rain (mm), the strongest wind gust (m/s) and the mean temperature (°C) of the closest weather stations. We also added the day of the week, because we saw in the heatmap that there are a lot less delays on weekends. The day is a category, so we used one-hot encoding with `get_dummies`, and we left Monday out so it is the reference day. We trained the model on 80% of the station-days and tested it on the other 20%. The goal is not really to predict the delays, but more to see if the weather still has an effect when we take the day of the week into account.
+
+```{python}
+#| label: regression-setup
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import r2_score, mean_absolute_error
+
+reg_data = pd.get_dummies(data, columns=['weekday_num'], dtype=int)
+
+# weekday_num_0 (Monday) is not in the features --> it is the reference day
+feats = ['temp', 'precip', 'gust', 'weekday_num_1', 'weekday_num_2', 'weekday_num_3', 'weekday_num_4', 'weekday_num_5', 'weekday_num_6']
+X = reg_data[feats]
+y = reg_data['late_rate']
+
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+print(len(X_train), "rows to train,", len(X_test), "rows to test")
+```
+
+```{python}
+#| label: tbl-regression
+#| tbl-cap: "Coefficients of the linear regression (change of the delay rate in percentage points for +1 unit)"
+reg = LinearRegression()
+reg.fit(X_train, y_train)
+y_pred = reg.predict(X_test)
+
+print("R-squared on the train set:", round(r2_score(y_train, reg.predict(X_train)), 3))
+print("R-squared on the test set:", round(r2_score(y_test, y_pred), 3))
+print("Mean absolute error on the test set (points of %):", round(mean_absolute_error(y_test, y_pred), 2))
+
+# change of the delay rate (in points of %) for +1 unit of the variable
+coefs = pd.DataFrame({'variable': feats, 'coefficient': reg.coef_.round(3)})
+coefs
+```
+
+The R-squared is very low, around 0.03 for the train and the test set. At least the train and test results are almost the same, so the model doesn't overfit. The coefficients of the model (@tbl-regression) go in the same direction as what we saw in the EDA. With one more millimetre of rain, the delay rate goes up by around 0.09 point, so with 20 mm it's almost 2 points more than a dry day. For the wind, one more m/s of gust adds around 0.16 point. The temperature almost doesn't change anything. The day of the week has a much bigger effect. Compared to Monday, the delay rate is around 2.7 points lower on Saturday and 4 points lower on Sunday.
+
+This model has two big limits. First, it compares all the stations together, even if we saw that some lines have a lot more delays than others. These lines, often in the mountains, also have more snow and more wind, so the model can give to the weather an effect that in fact comes from the line. Second, a linear effect of the rain or the wind can't show a threshold, like the one we saw for the wind in the EDA. The next model fixes these two points, and we also check its assumptions.
+
+## Regression within each station {#sec-reg-fe}
+
+To compare each station with itself, we removed from every variable its mean for the same station and month, with `groupby(['BPUIC', 'month']).transform('mean')`, and ran the regression on what is left. So the model only uses the differences between the days of the same station in the same month. Is the delay rate higher on the rainy days than on the other days of this station in this month? Since the trains don't change the weather and each station is compared with itself, such a difference is probably linked to the weather. It is not a proof, because other events of the same day, like works or incidents, can happen at the same time. So we speak of extra delays associated with the weather.
+
+To see thresholds, we didn't use the weather as a straight line but in classes made with `pd.cut`, with a dry, calm and mild day as the reference. The classes are rain of 1 to 5 mm, 5 to 20 mm and 20 mm or more, gusts of 15 to 20 m/s and 20 m/s or more (72 km/h), a hot day (mean of 20°C or more), a frost day (mean below -5°C), a snowfall day (as defined in @sec-snow) and snow on the ground without new snow. We kept the day of the week, with Monday as the reference, and made the dummies with `get_dummies`. Like before, we trained the model on 80% of the station-days and tested it on the other 20%, but this time on the table with the snow, because of the snowfall and snow on the ground classes. We kept a linear model, even if the delay rate is a share between 0 and 100%, because its coefficients are directly in percentage points and because removing the station-month means is easy with it. A logistic regression would need one parameter for each of the around 17,000 station-months. The station-month means use all the station-days, so the test set is only used to check that the results are stable, not to predict.
+
+```{python}
+#| label: tbl-regression-fe
+#| tbl-cap: "Regression within each station and month: change of the delay rate (percentage points) compared with a dry, calm and mild Monday"
+fe = snow.dropna(subset=['temp', 'precip', 'gust']).copy()
+print("Station-days in the regression:", len(fe))
+
+# weather classes (the first class of each variable is the reference)
+fe['rain'] = pd.cut(fe['precip'], bins=[0, 1, 5, 20, 1000], right=False, labels=['dry', '1-5mm', '5-20mm', '20mm+'])
+fe['gust_class'] = pd.cut(fe['gust'], bins=[0, 15, 20, 100], right=False, labels=['calm', '15-20', '20+'])
+fe['temp_class'] = pd.cut(fe['temp'], bins=[-50, -5, 20, 50], right=False, labels=['frost', 'mild', 'hot'])
+fe['snowfall'] = fe['snowfall'].astype(int)
+# snow on the ground only from November to April (in summer the sensor sees the grass)
+fe['snow_ground'] = ((fe['snow_depth'] > 0) & (fe['snowfall'] == 0) & fe['month'].isin([11, 12, 1, 2, 3, 4])).astype(int)
+fe = pd.get_dummies(fe, columns=['rain', 'gust_class', 'temp_class', 'weekday_num'], prefix=['rain', 'gust', 'temp', 'day'], dtype=int)
+
+feat_fe = ['rain_1-5mm', 'rain_5-20mm', 'rain_20mm+', 'gust_15-20', 'gust_20+', 'temp_hot', 'temp_frost',
+           'snowfall', 'snow_ground', 'day_1', 'day_2', 'day_3', 'day_4', 'day_5', 'day_6']
+
+# remove the mean of each station and month from every variable
+cols = ['late_rate'] + feat_fe
+sm_mean = fe.groupby(['BPUIC', 'month'])[cols].transform('mean')
+demeaned = fe[cols] - sm_mean
+print("R-squared of the station-month means alone:", round(r2_score(fe['late_rate'], sm_mean['late_rate']), 3))
+
+X_train3, X_test3, y_train3, y_test3 = train_test_split(demeaned[feat_fe], demeaned['late_rate'], test_size=0.2, random_state=42)
+reg_fe = LinearRegression()
+reg_fe.fit(X_train3, y_train3)
+y_pred3 = reg_fe.predict(X_test3)
+
+print("R-squared inside the station-months, train set:", round(r2_score(y_train3, reg_fe.predict(X_train3)), 3))
+print("R-squared inside the station-months, test set:", round(r2_score(y_test3, y_pred3), 3))
+print("Mean absolute error on the test set (points of %):", round(mean_absolute_error(y_test3, y_pred3), 2))
+
+# residuals on the test set
+resid = y_test3 - y_pred3
+print("Mean of the residuals:", round(resid.mean(), 2))
+print("Skewness of the residuals:", round(resid.skew(), 2))
+
+pd.DataFrame({'variable': feat_fe, 'coefficient': reg_fe.coef_.round(2)})
+```
+
+The result is very different from the simple regression (@tbl-regression-fe). The station and the month alone explain around two thirds of the differences between station-days (R-squared of around 0.65). So most of the delays depend on where and when, and not on the weather. Inside a station-month, the weather and the day of the week explain around 8% of what is left, on the train and on the test set, and the mean absolute error on the test set is around 4.5 points.
+
+The rain has a clear threshold effect. A day with 1 to 5 mm of rain has around 1 point more delays than a dry day at the same station in the same month, 5 to 20 mm around 1.8 points, and 20 mm or more around 2.7 points. So the effect grows with the rain, but not in a straight line. The wind only matters from 20 m/s (around 0.7 point), and gusts of 15 to 20 m/s have no effect. Unlike in the simple regression, the temperature now has an effect, but only at the extremes, with around 1 point on hot days and 1.7 points on very cold days. The snowfall coefficient (around 1.1 points) looks smaller than in @sec-snow, but a snowfall day also has at least 1 mm of precipitation, so one of the rain classes is also "on" that day. Together, rain and snowfall give around 2 to 3 points, close to our other results. The snow on the ground (only counted from November to April, because the sensor also sees the grass in summer) adds around 1.5 points, close to the 1.4 points of @tbl-snow-excess.
+
+```{python}
+#| label: rain-stability
+# like the cross-validation of the course: we split the stations (then the days) into 5 groups,
+# and fit the model again 5 times, each time without one group (written with the help of AI)
+from sklearn.model_selection import KFold
+
+train_rows = fe.loc[X_train3.index]
+for unit_name, unit_label in [('BPUIC', 'stations'), ('BETRIEBSTAG', 'days')]:
+    fold_values = train_rows[unit_name].unique()
+    fold_coefs = []
+    for keep, left_out in KFold(n_splits=5, shuffle=True, random_state=42).split(fold_values):
+        fold_rows = train_rows[unit_name].isin(fold_values[keep]).values
+        fold_model = LinearRegression().fit(X_train3[fold_rows], y_train3[fold_rows])
+        fold_coefs.append(float(pd.Series(fold_model.coef_, index=feat_fe)['rain_20mm+']))
+    print("Rain 20 mm or more, without 1/5 of the", unit_label, ": min", round(min(fold_coefs), 2), "max", round(max(fold_coefs), 2))
+```
+
+```{python}
+#| label: rain-other-data
+# same regression with other choices of data, on all the station-days (no train and test set here)
+versions = {'All station-days': fe,
+            'At least 50 stops per station-day': fe[fe['n_stops'] >= 50],
+            'Rain station <= 5 km, SwissMetNet <= 10 km': fe[(fe['dist_precip_km'] <= 5) & (fe['dist_smn_km'] <= 10)]}
+for version_name, version_table in versions.items():
+    dm_version = version_table[cols] - version_table.groupby(['BPUIC', 'month'])[cols].transform('mean')
+    model_version = LinearRegression().fit(dm_version[feat_fe], dm_version['late_rate'])
+    coef_version = pd.Series(model_version.coef_, index=feat_fe)
+    print(version_name, "| rain 1-5 mm:", round(float(coef_version['rain_1-5mm']), 2),
+          "| rain 20 mm+:", round(float(coef_version['rain_20mm+']), 2))
+```
+
+Without one fifth of the stations or of the days, the coefficient for 20 mm or more stays between 2.5 and 3.1 points. We also kept only the station-days with at least 50 stops, or only the stations close to their weather stations (5 km for the rain and 10 km for the SwissMetNet station), and the rain coefficients stay between 1.0 and 1.4 points for 1 to 5 mm and between 2.7 and 3.2 points for 20 mm or more.
+
+The residuals of the regression within each station are centred on 0 but they are not normal (@fig-residuals). The histogram has a long tail on the right (skewness of around 1.2), and the Q-Q plot follows the line in the middle but not at the two ends. This is expected for a delay rate, because a station-day can't go much below its usual level but can go far above it on a bad day. Against the predicted values, the residuals form two groups, the weekends on the left and the weekdays on the right, but both stay around 0 without a clear pattern, so the model does not miss an obvious effect. The normal shape mostly matters for tests and confidence intervals, which we don't use. With around 450,000 station-days, the coefficients still give a good average effect, but the model should not be used to predict one station on one day.
+
+```{python}
+#| label: fig-residuals
+#| fig-cap: "Residuals of the regression inside each station and month, on the test set. Left: histogram. Middle: residuals against predicted values (sample of 20,000 station-days). Right: normal Q-Q plot (same sample)."
+# residuals of the regression within each station (test set)
+from scipy import stats
+
+res_sample = resid.sample(20000, random_state=42)
+pred_sample = pd.Series(y_pred3, index=y_test3.index).loc[res_sample.index]
+
+plt.figure(figsize=(15, 4.5))
+
+plt.subplot(1, 3, 1)
+plt.hist(resid, bins=80, range=(-40, 40), color='steelblue')
+plt.title('Distribution of the residuals')
+plt.xlabel('Residual (points of %)')
+plt.ylabel('Number of station-days')
+
+plt.subplot(1, 3, 2)
+plt.scatter(pred_sample, res_sample, s=3, alpha=0.3, color='steelblue')
+plt.axhline(0, color='black', linewidth=1)
+plt.title('Residuals against predicted values')
+plt.xlabel('Predicted value (points of %, inside the station-month)')
+plt.ylabel('Residual (points of %)')
+
+plt.subplot(1, 3, 3)
+stats.probplot(res_sample, dist='norm', plot=plt)
+plt.title('Normal Q-Q plot of the residuals')
+
+plt.tight_layout()
+plt.show()
+```
+
+## Clustering of the weather days {#sec-clustering}
+
+The regression needs us to choose the classes of each variable, and it looks at each variable separately. So we also let the data make groups of days with similar weather, and then checked if some groups of days have more delays than others. These groups also give us the bad weather days (windy, heavy rain and snowfall days) that we use later to compare the peak hours and the mountains. The idea of grouping days by their weather with k-means, and of choosing the number of groups with the elbow method and the silhouette score, was already used by @cluet_2023 for the trains between Bern and Zurich, where he found three groups (sunny, rainy and snowy days). We apply the same kind of method to the whole network, with our own variables, and we compare each station with its own calm days.
+
+We used k-means on the station-days of the table with the snow, with four variables, the mean temperature, the precipitation, the strongest gust and the fresh snow. For the snow, we only kept the real snowfalls, that is the days with at least 1 cm of fresh snow, at least 1 mm of precipitation and a mean temperature of 3°C or less, and put 0 cm on the other days. The four variables have very different units, so we standardised them first with `StandardScaler`. The rain and the snow are very skewed (skewness of around 4 and 22). On most days they are 0, and on a few days they are very high. Such variables are often transformed with `np.log1p` before the standardisation, so that the extreme values weigh less in the k-means. We did not do it for our main clustering, because these extreme days are exactly the ones we want to find, and with the log, the heavy rain days are mixed with the days of moderate rain. We checked the version with the log at the end of this section. To choose the number of groups, we tried from 2 to 8 groups and computed the inertia (the elbow method) and the silhouette score, on a sample of 20,000 station-days because the silhouette is slow to compute.
+
+```{python}
+#| label: clustering-choice
+from sklearn.preprocessing import StandardScaler
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
+
+# k-means on the weather of the station-days
+days = snow.dropna(subset=['temp', 'precip', 'gust']).copy()
+days['new_snow'] = np.where(days['snowfall'], days['fresh_snow'], 0)
+clust_feats = ['temp', 'precip', 'gust', 'new_snow']
+X_days = StandardScaler().fit_transform(days[clust_feats])
+X_sample = pd.DataFrame(X_days).sample(20000, random_state=42).values
+
+choice = []
+for k in range(2, 9):
+    km = KMeans(n_clusters=k, n_init=10, random_state=42).fit(X_days)
+    choice.append({'groups': k, 'inertia': round(km.inertia_),
+                   'silhouette': round(silhouette_score(X_sample, km.predict(X_sample)), 3)})
+pd.DataFrame(choice)
+```
+
+With 2 groups the silhouette is the best, but it only separates the warm and the cold days, which doesn't help us. After that, the silhouette goes up again until 5 groups and then goes down, and the inertia also decreases much more slowly after 5 groups. So we kept 5 groups, and we gave each group a name from its average weather.
+
+```{python}
+#| label: tbl-weather-types
+#| tbl-cap: "The five weather types found by the clustering and their extra delays compared with calm days"
+km = KMeans(n_clusters=5, n_init=10, random_state=42).fit(X_days)
+days['cluster'] = km.labels_
+
+# a name for each group, from its average weather
+prof = days.groupby('cluster')[clust_feats].mean()
+names = {}
+names[prof['new_snow'].idxmax()] = 'Snowfall'
+rest = prof.drop(index=list(names))
+names[rest['precip'].idxmax()] = 'Heavy rain'
+rest = prof.drop(index=list(names))
+names[rest['gust'].idxmax()] = 'Windy'
+rest = prof.drop(index=list(names))
+names[rest['temp'].idxmax()] = 'Calm and mild'
+names[rest['temp'].idxmin()] = 'Calm and cold'
+days['weather_type'] = days['cluster'].map(names)
+
+# expected delay rate: calm days of the same station, month and type of day (like for the snow -> done with the help of AI)
+days['weekend'] = days['weekday_num'] >= 5
+days['winter'] = days['month'].isin([11, 12, 1, 2, 3])
+calm = days[days['weather_type'].str.startswith('Calm')]
+ref = calm.groupby(['BPUIC', 'month', 'weekend'])[['n_late', 'n_stops']].sum()
+ref['expected_rate'] = ref['n_late'] / ref['n_stops']
+days = pd.merge(days, ref['expected_rate'].reset_index(), on=['BPUIC', 'month', 'weekend'], how='inner')
+days['expected_late'] = days['expected_rate'] * days['n_stops']
+
+# mean of each variable, and the median for the rain and the snow (very skewed)
+types = days.groupby('weather_type').agg(
+    share_of_days=('n_stops', 'size'), temp=('temp', 'mean'), precip=('precip', 'mean'), precip_median=('precip', 'median'),
+    gust=('gust', 'mean'), new_snow=('new_snow', 'mean'), new_snow_median=('new_snow', 'median'), winter=('winter', 'mean'),
+    n_late=('n_late', 'sum'), expected_late=('expected_late', 'sum'), n_stops=('n_stops', 'sum'))
+types['share_of_days'] = types['share_of_days'] / len(days) * 100
+types['winter'] = types['winter'] * 100
+types['delay_rate'] = types['n_late'] / types['n_stops'] * 100
+types['expected_rate'] = types['expected_late'] / types['n_stops'] * 100
+types['difference'] = types['delay_rate'] - types['expected_rate']
+
+order = ['Calm and mild', 'Calm and cold', 'Windy', 'Heavy rain', 'Snowfall']
+types = types.loc[order].drop(columns=['n_late', 'expected_late', 'n_stops']).round(2)
+types
+```
+
+```{python}
+#| label: fig-weather-types
+#| fig-cap: "Left: the five weather types (sample of 20,000 station-days, rain on a log scale). Right: extra delays of each type compared with calm days."
+colors = ['orange', 'cadetblue', 'grey', 'royalblue', 'purple']
+smp = days.sample(20000, random_state=42)
+
+plt.figure(figsize=(14, 4.5))
+
+plt.subplot(1, 2, 1)
+for name, color in zip(order, colors):
+    part = smp[smp['weather_type'] == name]
+    plt.scatter(part['temp'], np.log1p(part['precip']), s=4, alpha=0.4, color=color, label=name) # log1p because most days have 0 mm
+plt.title('Weather types (sample of 20,000 station-days)')
+plt.xlabel('Mean temperature (°C)')
+plt.ylabel('log(1 + precipitation in mm)')
+plt.legend(markerscale=4)
+
+plt.subplot(1, 2, 2)
+bad_w = types.loc[['Windy', 'Heavy rain', 'Snowfall']] # the calm types are the reference, so not shown
+plt.barh(bad_w.index, bad_w['difference'], color=['grey', 'royalblue', 'purple'])
+plt.axvline(0, color='black', linewidth=1)
+plt.gca().invert_yaxis()
+plt.title('Extra delays compared with calm days')
+plt.xlabel('Difference with the expected delay rate (points of %)')
+
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: clustering-checks
+# same comparison in winter and in the rest of the year
+days['season'] = np.where(days['winter'], 'Winter (Nov-Mar)', 'Rest of the year')
+season = days.groupby(['weather_type', 'season'])[['n_late', 'expected_late', 'n_stops']].sum()
+season['difference'] = (season['n_late'] - season['expected_late']) / season['n_stops'] * 100
+season_table = season['difference'].unstack()
+for w_type in ['Windy', 'Heavy rain']:
+    print(w_type, "- extra delays in winter:", round(season_table.loc[w_type, 'Winter (Nov-Mar)'], 2),
+          "| rest of the year:", round(season_table.loc[w_type, 'Rest of the year'], 2))
+
+# share of the stations with more delays than expected on heavy rain days (stations with at least 500 stops on these days)
+per_st = days[days['weather_type'] == 'Heavy rain'].groupby('BPUIC')[['n_late', 'expected_late', 'n_stops']].sum()
+per_st = per_st[per_st['n_stops'] >= 500]
+print("Stations with more delays than expected on heavy rain days (%):",
+      round((per_st['n_late'] > per_st['expected_late']).mean() * 100))
+```
+
+The five groups make sense from a weather point of view (@tbl-weather-types, @fig-weather-types). Most station-days are calm, either mild (mostly in summer) or cold (mostly in winter), and together they are about three quarters of the days. Then there are windy days (around 16%), with strong gusts and a bit of rain, heavy rain days (around 7%, with around 25 mm of rain on average and 21.5 mm for the median), and a very small group of snowfall days (0.3%), with around 13 cm of fresh snow (median 12 cm). The k-means only puts the big snowfalls in a separate group, and the small ones stay with the calm and cold days.
+
+When we compare each group with the calm days of the same station, in the same month and on the same type of day, the heavy rain days have around 2.2 points more delays (10.9% instead of 8.7%, so about 25% more late stops), and the snowfall days around 2.9 points more. This is close to what we found for the snow in the EDA with another method (around 3 points). The windy days only have around 0.5 point more delays, much less than what the classes of the EDA suggested (@fig-weather-classes). The classes of the EDA didn't compare each station with itself in the same month, so a big part of the wind effect we saw there was in fact a season or a station effect. The heavy rain days have more delays than expected in winter and in the rest of the year, and in about four stations out of five, so it is not only a few stations. The wind only has a small effect outside of winter (around 1 point) and almost none in winter.
+
+As a check, the same k-means with `np.log1p` on the rain and the snow (in our notebook) finds the same five types of days, but the rain and the snowfall groups become wider, with many days of moderate rain or small snowfalls, and their extra delays become smaller (1.7 instead of 2.2 points for the heavy rain, 1.9 instead of 2.9 points for the snowfall).
+
+So most days have a "normal" weather, and on these days the weather doesn't add any delays. This is a threshold effect, like in the regression with classes. The limit of this method is that we have to choose the number of groups, and that the groups depend a bit on the variables we use.
+
+## Clustering of the stations {#sec-station-clusters}
+
+In the EDA, we ranked the stations by their delay rate (@fig-top20), but two stations with the same delay rate can be late for very different reasons. So we also grouped the stations by their delay profile, with k-means like for the weather days. We used the 1,433 stations with at least 10,000 stops in 2025 that are also in the weather table (because of the rain difference below), and six variables for each station. The first two are the delay rate and the share of stops with 10 minutes or more of delay (computed with the detailed files, which give the delay of every stop). The four others are differences of delay rate in points of %, between the peak hours and the other hours of the weekdays, between the weekends and the weekdays, between autumn (September to November) and the rest of the year, and between the rainy and the dry days (at least 1 mm of rain, from the weather table). The rain difference is computed over the whole year and not month by month, but it is enough to see which stations react to the rain. Like before, we standardised the variables and chose the number of groups with the elbow method and the silhouette score. We did not use a log transformation here, because four of the six variables are differences that can be negative. The delay rate and the share of big delays are skewed (a few stations are very late), so we also give their median in @tbl-station-groups.
+
+```{python}
+#| label: station-clusters-choice
+# delay profile of each station (stations with at least 10,000 stops in 2025, like in the EDA)
+prof_df = df.copy()
+prof_df['peak'] = (prof_df['weekday_num'] < 5) & prof_df['hour'].isin([6, 7, 8, 16, 17, 18])
+prof_df['weekend'] = prof_df['weekday_num'] >= 5
+prof_df['autumn'] = prof_df['month'].isin([9, 10, 11])
+
+def rate(table):
+    # delay rate (%) of each station for a part of the stops
+    sums = table.groupby('BPUIC')[['n_late', 'n_stops']].sum()
+    return sums['n_late'] / sums['n_stops'] * 100
+
+st_prof = pd.DataFrame({
+    'n_stops': prof_df.groupby('BPUIC')['n_stops'].sum(),
+    'delay_rate': rate(prof_df),
+    'peak_gap': rate(prof_df[prof_df['peak']]) - rate(prof_df[~prof_df['peak'] & ~prof_df['weekend']]),
+    'weekend_gap': rate(prof_df[prof_df['weekend']]) - rate(prof_df[~prof_df['weekend']]),
+    'autumn_gap': rate(prof_df[prof_df['autumn']]) - rate(prof_df[~prof_df['autumn']])})
+
+# share of the stops with 10 minutes or more (detailed files) and effect of the rain (weather table)
+big = sd.groupby('BPUIC')[['n_big', 'n_checked']].sum()
+st_prof['big_delays'] = big['n_big'] / big['n_checked'] * 100
+st_prof['rain_gap'] = rate(data[data['rainy']]) - rate(data[~data['rainy']])
+
+st_prof = st_prof[st_prof['n_stops'] >= 10000].dropna()
+prof_feats = ['delay_rate', 'peak_gap', 'weekend_gap', 'autumn_gap', 'big_delays', 'rain_gap']
+X_st = StandardScaler().fit_transform(st_prof[prof_feats])
+print(len(st_prof), "stations")
+
+choice2 = []
+for k in range(2, 9):
+    km2 = KMeans(n_clusters=k, n_init=10, random_state=42).fit(X_st)
+    choice2.append({'groups': k, 'inertia': round(km2.inertia_),
+                    'silhouette': round(silhouette_score(X_st, km2.labels_), 3)})
+pd.DataFrame(choice2)
+```
+
+The silhouette score is the highest with 3 groups (0.346), and the inertia goes down much more slowly after 3 groups, so we kept 3 groups. We gave each group a name from its average profile.
+
+```{python}
+#| label: tbl-station-groups
+#| tbl-cap: "The three groups of stations found by the clustering (averages, medians, altitude and main operators)"
+km2 = KMeans(n_clusters=3, n_init=10, random_state=42).fit(X_st)
+st_prof['group'] = km2.labels_
+
+# a name for each group, from its average profile
+gm = st_prof.groupby('group')[prof_feats].mean()
+gnames = {}
+gnames[gm['delay_rate'].idxmax()] = 'Late all day'
+rest = gm.drop(index=list(gnames))
+gnames[rest['peak_gap'].idxmax()] = 'Rush hours and rain'
+rest = gm.drop(index=list(gnames))
+gnames[rest.index[0]] = 'Punctual'
+st_prof['station_group'] = st_prof['group'].map(gnames)
+
+# altitude, name and main operator of each station, only to describe the groups
+main_op = df.groupby(['BPUIC', 'BETREIBER_ABK'])['n_stops'].sum().reset_index()
+main_op = main_op.sort_values('n_stops', ascending=False).drop_duplicates(subset='BPUIC')
+st_prof = st_prof.reset_index()
+st_prof = pd.merge(st_prof, alts[['BPUIC', 'height']], on='BPUIC', how='left')
+st_prof = pd.merge(st_prof, stations[['BPUIC', 'station_name', 'lat', 'lon']], on='BPUIC', how='left')
+st_prof = pd.merge(st_prof, main_op[['BPUIC', 'BETREIBER_ABK']], on='BPUIC', how='left')
+
+g_order = ['Punctual', 'Rush hours and rain', 'Late all day']
+groups = st_prof.groupby('station_group')[prof_feats + ['height']].mean()
+groups.insert(0, 'stations', st_prof.groupby('station_group').size())
+# median of the delay rate and of the big delays (skewed: a few stations are very late)
+groups['delay_rate_median'] = st_prof.groupby('station_group')['delay_rate'].median()
+groups['big_delays_median'] = st_prof.groupby('station_group')['big_delays'].median()
+groups['main operators'] = st_prof.groupby('station_group')['BETREIBER_ABK'].agg(lambda x: ', '.join(x.value_counts().index[:4]))
+groups.loc[g_order].round(2)
+```
+
+To see the groups, we used a PCA. It reduces the six variables to two components, which keep around 68% of the variance (40% and 28%). The first component mostly separates the stations with big differences at the peak hours, in autumn and on rainy days from the stations where the delays are the same all the time. The weekend difference goes the other way on this component, because a big negative value means many more delays on weekdays. The second component is mostly the level of delays, with the delay rate and the share of big delays. The PCA is only used to draw the stations, and the groups come from the k-means on the six variables.
+
+```{python}
+#| label: fig-station-pca
+#| fig-cap: "The groups of stations on the first two components of a PCA (left) and on the map (right)"
+from sklearn.decomposition import PCA
+
+# PCA with 2 components, only to draw the stations on a plane
+pca = PCA(n_components=2).fit(X_st)
+X_pca = pca.transform(X_st)
+print("Share of the variance explained by the 2 components:", pca.explained_variance_ratio_.round(2))
+print(pd.DataFrame(pca.components_, columns=prof_feats, index=['component 1', 'component 2']).round(2))
+
+g_colors = ['seagreen', 'orange', 'firebrick']
+plt.figure(figsize=(15, 5.5))
+
+plt.subplot(1, 2, 1)
+for name, color in zip(g_order, g_colors):
+    part = st_prof['station_group'] == name
+    plt.scatter(X_pca[part, 0], X_pca[part, 1], s=8, alpha=0.6, color=color, label=name)
+plt.title('Stations on the two first components of the PCA')
+plt.xlabel('Component 1')
+plt.ylabel('Component 2')
+plt.legend(markerscale=3)
+
+ax = plt.subplot(1, 2, 2)
+cantons.plot(ax=ax, color='whitesmoke', edgecolor='grey', linewidth=0.6)
+for name, color in zip(g_order, g_colors):
+    part = st_prof[st_prof['station_group'] == name]
+    ax.scatter(part['lon'], part['lat'], s=8, alpha=0.7, color=color, label=name)
+ax.set_title('Groups of stations on the map')
+ax.set_aspect(1 / np.cos(np.radians(46.8)))
+ax.set_axis_off()
+ax.legend(markerscale=3, loc='upper left')
+
+plt.tight_layout()
+plt.show()
+
+# group of some stations of the EDA
+print(st_prof[st_prof['station_name'].isin(['Davos Monstein', 'Le Prese', 'Biberegg', 'Zürich HB', 'Lausanne', 'Bern'])][['station_name', 'station_group']])
+```
+
+The three groups are quite different (@tbl-station-groups, @fig-station-pca). The biggest group, with 897 stations, is punctual, with around 6.6% of late stops and only small differences between the peak hours and the other hours. Zürich HB, Bern and Lausanne are in this group, which fits with the EDA, where the big stations were not the ones with the most delays. The second group has 445 stations, mostly in the lowlands (around 540 m on average). Their delay rate is around 15%, and it depends a lot on the traffic and on the weather. It is around 9 points higher during the peak hours, around 7 points lower on weekends, around 4 points higher in autumn and around 3 points higher on rainy days. The third group is small (91 stations) and mostly in the mountains (around 1,070 m on average). These stations are late all the time, with around 26% of late stops, and their share of big delays (2.3%) is around five times higher than in the other groups. But they don't have more delays during the peak hours, in autumn or on rainy days. Davos Monstein, Le Prese and Biberegg are in this group, and we saw in the EDA that their delays most likely come from the timetable and not from events.
+
+So the stations are not only more or less late, they also have different delay profiles. The limit of this method is that the groups depend on the six variables we chose. The silhouette score is also not very high, so the groups are not completely separated, as the PCA shows.
+
+## Peak hours and mountains {#sec-q4}
+
+To answer question 4, we used the weather types of the clustering and the same comparison with the calm days of the same station and month. For the peak hours, we went back to the hourly train data, kept the weekdays only and split each station-day into the peak hours (6 to 9 am and 4 to 7 pm, so the hours 6, 7, 8, 16, 17 and 18) and the other hours. Each part is compared with the same part of the calm days, because the delay rate is always higher during the peak hours. For the mountains, we used the altitude of the train station (from DiDok) with the limit of 800 m from our research question.
+
+```{python}
+#| label: tbl-q4
+#| tbl-cap: "Extra delays (points of %) on bad weather days compared with calm days, by period of the day and by altitude"
+wd = df[df['weekday_num'] < 5].copy()
+wd['period'] = np.where(wd['hour'].isin([6, 7, 8, 16, 17, 18]), 'Peak hours', 'Off-peak hours')
+hours = wd.groupby(['BETRIEBSTAG', 'BPUIC', 'period'])[['n_late', 'n_stops']].sum().reset_index()
+hours = pd.merge(hours, days[['BETRIEBSTAG', 'BPUIC', 'month', 'weather_type']], on=['BETRIEBSTAG', 'BPUIC'], how='inner')
+calm_hours = hours[hours['weather_type'].str.startswith('Calm')]
+ref_hours = calm_hours.groupby(['BPUIC', 'month', 'period'])[['n_late', 'n_stops']].sum()
+ref_hours['expected_rate'] = ref_hours['n_late'] / ref_hours['n_stops']
+hours = pd.merge(hours, ref_hours['expected_rate'].reset_index(), on=['BPUIC', 'month', 'period'], how='inner')
+hours['expected_late'] = hours['expected_rate'] * hours['n_stops']
+
+# lowland and mountain stations (the altitude of the train station comes from the snow table)
+days['zone'] = np.where(days['height'] > 800, 'Mountain (> 800 m)', 'Lowland (<= 800 m)')
+print("Stations by zone:", days.groupby('zone')['BPUIC'].nunique())
+
+bad_types = ['Windy', 'Heavy rain', 'Snowfall']
+q4_peak = extra_tab(hours[hours['weather_type'].isin(bad_types)], ['weather_type', 'period'])
+q4_zone = extra_tab(days[days['weather_type'].isin(bad_types)], ['weather_type', 'zone'])
+q4 = pd.concat([q4_peak, q4_zone])
+q4
+```
+
+```{python}
+#| label: fig-q4
+#| fig-cap: "Extra delays compared with calm days (points of %), for peak and off-peak hours (left) and for lowland and mountain stations (right)"
+plt.figure(figsize=(14, 4.5))
+
+plt.subplot(1, 2, 1)
+q4_peak['difference'].unstack().loc[bad_types].plot(kind='bar', ax=plt.gca(), color=['lightsteelblue', 'midnightblue'], rot=0)
+plt.axhline(0, color='black', linewidth=1)
+plt.title('Peak and off-peak hours (weekdays)')
+plt.xlabel('')
+plt.ylabel('Extra delays (points of %)')
+plt.legend(title='')
+
+plt.subplot(1, 2, 2)
+q4_zone['difference'].unstack().loc[bad_types].plot(kind='bar', ax=plt.gca(), color=['lightsteelblue', 'midnightblue'], rot=0)
+plt.axhline(0, color='black', linewidth=1)
+plt.title('Lowland and mountain stations')
+plt.xlabel('')
+plt.ylabel('Extra delays (points of %)')
+plt.legend(title='')
+
+plt.tight_layout()
+plt.show()
+```
+
+For the peak hours, the answer to question 4 is yes (@tbl-q4, @fig-q4). On a heavy rain day, the delay rate during the peak hours is around 4 points higher than on a calm day, against around 2 points during the other hours. For the snowfalls, it is around 3.8 points against 2.6 points. Part of this difference only comes from the fact that the delay rate is already higher during the peak hours. In relative terms, the heavy rain adds around a third more late stops during the peak hours and around a quarter during the other hours, while for the snow it is around 21% in both cases. So the bad weather comes with the most extra delays when the network is full, and the difference is clear in relative terms for the rain but not for the snow. One possible explanation, which we can't test with our data, is that a train that loses a minute has less margin at these times and can block the trains behind it.
+
+For the mountains, the answer is the opposite of what we expected. The stations above 800 m have around twice as many delays on a normal day, but the bad weather comes with fewer extra delays there. With heavy rain, the lowland stations have around 2.5 points more delays, and the mountain stations even a bit less than on calm days. The snowfall adds around 3.6 points in the lowlands and 2.2 points in the mountains.
+
+```{python}
+#| label: q4-altitude
+# does the mountain result depend on the limit of 800 m, or on the stations that are late all year?
+yearly = days.groupby('BPUIC')[['n_late', 'n_stops']].sum()
+late_all_year = yearly[yearly['n_late'] / yearly['n_stops'] >= 0.3].index
+print("Stations with 30% of late stops or more in 2025:", len(late_all_year))
+
+for alt_limit in [600, 800, 1000]:
+    for alt_name, alt_table in [('all stations', days), ('without the stations late all year', days[~days['BPUIC'].isin(late_all_year)])]:
+        alt_t = alt_table[alt_table['weather_type'].isin(['Heavy rain', 'Snowfall'])].copy()
+        alt_t['zone'] = np.where(alt_t['height'] > alt_limit, 'Mountain', 'Lowland')
+        alt_extra = extra_tab(alt_t, ['weather_type', 'zone'])['difference'].unstack('zone')
+        print("Limit", alt_limit, "m,", alt_name)
+        print(alt_extra.round(2))
+```
+
+With altitude limits of 600 m and 1000 m, and without the 73 stations with 30% of late stops or more, the heavy rain still adds between 2.3 and 2.6 points in the lowlands and between -1.3 and 0.8 point in the mountains. For the snowfall, the result depends on the limit, so we only keep the result for the heavy rain.
+
+We can't explain this with our data. The mountain lines may be better prepared for difficult weather, for example with snow clearing or more margin in the timetable. But the measure can also play a role. In the mountains, the weather station is more often far away or at another altitude, and part of the precipitation can fall as snow. A negative effect of the rain is not plausible, so at least a part of the difference probably comes from the measure.
+
+```{python}
+#| label: q4-stability
+# same idea as for the rain: the two differences of question 4, computed 5 times,
+# each time without 1/5 of the stations (then of the days)
+two_types = ['Heavy rain', 'Snowfall']
+peak_t = hours[hours['weather_type'].isin(two_types)]
+zone_t = days[days['weather_type'].isin(two_types)]
+for unit_name, unit_label in [('BPUIC', 'stations'), ('BETRIEBSTAG', 'days')]:
+    fold_values = zone_t[unit_name].unique()
+    peak_gaps, zone_gaps = [], []
+    for keep, left_out in KFold(n_splits=5, shuffle=True, random_state=42).split(fold_values):
+        kept = fold_values[keep]
+        fold_peak = extra_tab(peak_t[peak_t[unit_name].isin(kept)], ['weather_type', 'period'])['difference'].unstack('period')
+        fold_zone = extra_tab(zone_t[zone_t[unit_name].isin(kept)], ['weather_type', 'zone'])['difference'].unstack('zone')
+        peak_gaps.append(fold_peak['Peak hours'] - fold_peak['Off-peak hours'])
+        zone_gaps.append(fold_zone['Lowland (<= 800 m)'] - fold_zone['Mountain (> 800 m)'])
+    peak_gaps = pd.DataFrame(peak_gaps)
+    zone_gaps = pd.DataFrame(zone_gaps)
+    for weather_name in two_types:
+        print(weather_name, "without 1/5 of the", unit_label,
+              "| peak minus off-peak:", round(float(peak_gaps[weather_name].min()), 2), "to", round(float(peak_gaps[weather_name].max()), 2),
+              "| lowland minus mountain:", round(float(zone_gaps[weather_name].min()), 2), "to", round(float(zone_gaps[weather_name].max()), 2))
+```
+
+Without one fifth of the stations or of the days, heavy rain still adds 1.7 to 2.1 points more extra delays in the peak hours than in the other hours, and 3.3 to 3.6 points more in the lowlands than in the mountains. For the snowfall, the two differences stay positive but vary much more (from 0.6 to 1.6 points and from 0.5 to 2.4 points).
+
+## Hourly weather and heat {#sec-hourly}
+
+A rainy day often has only a few hours of rain, so many trains of a rainy day run when it is dry, and the mean temperature of the day does not show the hot afternoons. To have the weather at the time of the trains, we downloaded the hourly MeteoSwiss data of 2025 for the 227 weather stations of our table (rain of the hour, mean and maximum temperature and strongest gust) and joined it with the train data hour by hour. The time of MeteoSwiss is in UTC and marks the end of the hour, so we moved it back by one hour to get the start of the hour, and then added 1 hour in winter and 2 hours in summer to get the Swiss time. We checked this on the station of Bern, where the sums of the hourly rain give exactly the daily values. We kept the hours from 5 am, because the trains after midnight can belong to the operating day before. Like in the other sections, each station-hour is compared with the calm hours (no rain and gusts below 40 km/h) of the same station, month, hour of the day and type of day.
+
+```{python}
+#| label: hourly-load
+hourly = pd.read_parquet("../data/raw/meteoswiss_hourly_2025.parquet")    # downloaded in our notebook
+
+# join of the hourly weather with the train data (written with the help of AI)
+# MeteoSwiss gives the end of the hour in UTC
+# Swiss time = UTC + 1 in winter, UTC + 2 in summer (30 March to 26 October 2025)
+start_utc = hourly['time_utc'] - pd.Timedelta(hours=1)
+summer = (start_utc >= '2025-03-30 01:00') & (start_utc < '2025-10-26 01:00')
+start_swiss = start_utc + pd.to_timedelta(np.where(summer, 2, 1), unit='h')
+hourly['BETRIEBSTAG'] = start_swiss.dt.normalize()
+hourly['hour'] = start_swiss.dt.hour
+hourly = hourly[hourly['BETRIEBSTAG'].dt.year == 2025]
+hourly = hourly.drop_duplicates(subset=['station', 'BETRIEBSTAG', 'hour'])
+# rain of the 3 hours before and after (same weather station)
+hourly = hourly.sort_values(['station', 'BETRIEBSTAG', 'hour'])
+for k in [-3, -2, -1, 1, 2, 3, 4, 5, 6]:
+    hourly[f'rain_lag_{k}'] = hourly.groupby('station')['rre150h0'].shift(k)
+
+# train stops by station and hour, from 5 am to midnight
+sh = df[df['hour'] >= 5].groupby(['BETRIEBSTAG', 'BPUIC', 'hour'])[['n_late', 'n_stops']].sum().reset_index()
+sh = pd.merge(sh, data[['BETRIEBSTAG', 'BPUIC', 'station_precip', 'station_smn', 'month', 'weekday_num']],
+              on=['BETRIEBSTAG', 'BPUIC'], how='inner')
+
+rain_cols = ['rre150h0'] + [c for c in hourly.columns if c.startswith('rain_lag_')]
+rain_hourly = hourly[['station', 'BETRIEBSTAG', 'hour'] + rain_cols].rename(columns={'station': 'station_precip', 'rre150h0': 'rain_h'})
+smn_hourly = hourly[['station', 'BETRIEBSTAG', 'hour', 'tre200h0', 'fkl010h1']].rename(columns={'station': 'station_smn', 'tre200h0': 'temp_h', 'fkl010h1': 'gust_h'})
+sh = pd.merge(sh, rain_hourly, on=['station_precip', 'BETRIEBSTAG', 'hour'], how='left')
+sh = pd.merge(sh, smn_hourly, on=['station_smn', 'BETRIEBSTAG', 'hour'], how='left')
+sh = sh.dropna(subset=['rain_h', 'gust_h'])
+
+# reference: hours without rain and with gusts below 40 km/h, same station, month, hour and type of day (weekday or weekend)
+sh['day_type'] = np.where(sh['weekday_num'] < 5, 'weekday', 'weekend')
+keys = ['BPUIC', 'month', 'hour', 'day_type']
+calm_h = sh[(sh['rain_h'] == 0) & (sh['gust_h'] * 3.6 < 40)]
+ref_h = calm_h.groupby(keys)[['n_late', 'n_stops']].sum()
+ref_h['expected_rate'] = ref_h['n_late'] / ref_h['n_stops']
+sh = pd.merge(sh, ref_h['expected_rate'].reset_index(), on=keys, how='inner')
+sh['expected_late'] = sh['expected_rate'] * sh['n_stops']
+
+print(len(sh), "station-hours,", sh['n_stops'].sum(), "stops")
+print("Share of the hours with rain (%):", round((sh['rain_h'] > 0).mean() * 100, 1))
+```
+
+We have around 9.4 million station-hours with about 50 million stops, and it rains in around 11% of them.
+
+```{python}
+#| label: tbl-hourly-weather
+#| tbl-cap: "Delay rate in hours with rain and with wind, compared with calm hours (points of %)"
+# extra delays by rain and by wind gust of the same hour, compared with the calm hours of the same station, month, hour and type of day
+sh['rain_class'] = pd.cut(sh['rain_h'], bins=[0, 0.1, 0.5, 2, 5, 1000], right=False,
+                           labels=['No rain', '0.1-0.5 mm', '0.5-2 mm', '2-5 mm', '5 mm or more'])
+sh['gust_class'] = pd.cut(sh['gust_h'] * 3.6, bins=[0, 40, 60, 80, 1000], right=False,
+                           labels=['< 40 km/h', '40-60 km/h', '60-80 km/h', '80 km/h or more'])
+# count = number of station-hours
+pd.concat([extra_tab(sh, 'rain_class'), extra_tab(sh, 'gust_class')])
+```
+
+The rain has a strong effect in the hour when it falls (@tbl-hourly-weather). In an hour with only light rain (0.1 to 0.5 mm), 11.7% of the stops are late instead of the 8.2% expected, so around 3.4 points or 40% more. With 0.5 to 2 mm it is around 4.6 points (+56%), and with 5 mm or more around 5.9 points (+66%). This is more than the 2.7 points of a day with 20 mm (@tbl-regression-fe), because a rainy day also has many dry hours. The wind gives the same picture with a clear threshold. Gusts of 40 to 60 km/h add around 1 point, 60 to 80 km/h around 2 points and 80 km/h or more around 4 points (+33%).
+
+```{python}
+#| label: fig-downpour
+#| fig-cap: "Extra delays before and after an hour with 5 mm of rain or more. Orange: only the hours where the rain has stopped."
+# extra delays (points of %) of a group of station-hours
+def extra_points(table):
+    return (table['n_late'].sum() - table['expected_late'].sum()) / table['n_stops'].sum() * 100
+
+# hours around a downpour (5 mm or more in one hour at the weather station)
+dp = []
+for k in [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6]:
+    rain_col = 'rain_h' if k == 0 else f'rain_lag_{k}'
+    around = sh[sh[rain_col] >= 5]
+    row = {'hours after the downpour': k, 'All hours': extra_points(around)}
+    if k > 0:
+        row['Hours without rain'] = extra_points(around[around['rain_h'] == 0])
+    dp.append(row)
+dp = pd.DataFrame(dp).set_index('hours after the downpour')
+
+dp.plot(marker='o', figsize=(9, 4), color=['steelblue', 'darkorange'])
+plt.axhline(0, color='black', linewidth=1)
+plt.axvline(0, color='grey', linestyle='--')
+plt.title('Extra delays before and after an hour with 5 mm of rain or more')
+plt.xlabel('Hours after the downpour (negative: before)')
+plt.ylabel('Extra delays (points of %)')
+plt.show()
+
+print("Hour after the downpour, all hours (points):", round(dp.loc[1, 'All hours'], 1))
+print("Hours without rain, 1 to 4 hours after (points):", dp.loc[1:4, 'Hours without rain'].round(1).tolist())
+```
+
+@fig-downpour shows how long the delays stay higher around a downpour. The delays already go up one or two hours before, because a downpour often comes after lighter rain, and they are highest in the hour after it (around 6.5 points). When we keep only the hours where the rain has stopped, there are still around 2 to 3 points of extra delays in the first three hours, and around 1 point after four hours. So the extra delays go down over about three hours after the rain. The rain is measured at the weather station only, and it can still fall elsewhere on the line, so this duration is an order of magnitude and not an exact value.
+
+```{python}
+#| label: tbl-heat
+#| tbl-cap: "Delay rate on dry days by maximum temperature, compared with dry days below 25°C (points of %)"
+# maximum temperature of the day at the SwissMetNet station (from the hourly maximum)
+tmax = hourly.groupby(['station', 'BETRIEBSTAG'])['tre200hx'].max().reset_index()
+tmax = tmax.rename(columns={'station': 'station_smn', 'tre200hx': 'tmax'})
+
+# dry days only, so that the heat is not mixed with the rain
+hot = pd.merge(data[data['precip'] < 1], tmax, on=['station_smn', 'BETRIEBSTAG'], how='inner')
+hot['day_type'] = np.where(hot['weekday_num'] < 5, 'weekday', 'weekend')
+hot['tmax_class'] = pd.cut(hot['tmax'], bins=[-50, 25, 30, 60], right=False, labels=['Below 25°C', '25-30°C', '30°C or more'])
+
+# reference: dry days below 25°C of the same station, month and type of day
+ref_hot = hot[hot['tmax'] < 25].groupby(['BPUIC', 'month', 'day_type'])[['n_late', 'n_stops']].sum()
+ref_hot['expected_rate'] = ref_hot['n_late'] / ref_hot['n_stops']
+hot = pd.merge(hot, ref_hot['expected_rate'].reset_index(), on=['BPUIC', 'month', 'day_type'], how='inner')
+hot['expected_late'] = hot['expected_rate'] * hot['n_stops']
+
+heat_tab = extra_tab(hot, 'tmax_class') # count = number of station-days
+print("Days of 2025 with 30°C or more at least at one station:", hot[hot['tmax'] >= 30]['BETRIEBSTAG'].nunique())
+print("Station-days with 30°C or more by month:", hot[hot['tmax'] >= 30]['month'].value_counts().sort_index().to_dict())
+heat_tab
+```
+
+With the maximum temperature, the heat is clearly associated with more delays (@tbl-heat). On dry days with 30°C or more, which happened on 54 days of 2025, mostly in June and August, the delay rate is around 1.8 points higher than on the dry days below 25°C of the same station and month, so around 27% more late stops. Days between 25 and 30°C add around 0.9 point. The delay rate on hot days is not high in itself (8.2%), but it is higher than usual for the same stations in summer.
+
+```{python}
+#| label: hourly-share
+# extra late stops in the hours with rain or with gusts of 40 kmh or more,
+no_rain_before = (sh['rain_lag_1'] == 0) & (sh['rain_lag_2'] == 0) & (sh['rain_lag_3'] == 0)
+calm_defs = {'No rain, gusts below 40 km/h (our reference)': (sh['rain_h'] == 0) & (sh['gust_h'] * 3.6 < 40),
+             'Same, and no rain in the 3 hours before': (sh['rain_h'] == 0) & no_rain_before & (sh['gust_h'] * 3.6 < 40),
+             'No rain, gusts below 60 km/h': (sh['rain_h'] == 0) & (sh['gust_h'] * 3.6 < 60)}
+
+bad = (sh['rain_h'] > 0) | (sh['gust_h'] * 3.6 >= 40)
+print("Share of the station-hours with rain or wind (%):", round(bad.mean() * 100, 1))
+
+for name, calm_hour in calm_defs.items():
+    ref = sh[calm_hour].groupby(keys)[['n_late', 'n_stops']].sum()
+    ref['rate'] = ref['n_late'] / ref['n_stops']
+    table = pd.merge(sh[keys + ['n_late', 'n_stops', 'rain_h', 'gust_h']], ref['rate'].reset_index(), on=keys, how='inner')
+    table['expected'] = table['rate'] * table['n_stops']
+    bad_hours = table[(table['rain_h'] > 0) | (table['gust_h'] * 3.6 >= 40)]
+    extra = bad_hours['n_late'].sum() - bad_hours['expected'].sum()
+    print(name, "->", round(extra), "extra late stops,", round(extra / table['n_late'].sum() * 100, 1), "% of all the late stops")
+```
+
+Last, we estimated how many late stops are linked with the weather. The hours with rain or with gusts of 40 km/h or more are 16% of the station-hours. Compared with the calm hours of the same station, month, hour and type of day, they have around 240,000 more late stops than expected, which is around 5.5% of the late stops of our hourly table (stations of the weather table, 5 am to midnight). This is an excess compared with a reference, not a number of delays caused by the weather. With a stricter calm hour (also no rain in the 3 hours before) it is 5.7%, and with a looser one (gusts below 60 km/h) 5.5%. It is probably an underestimate, because it doesn't count the snow on the ground, the delays that remain after the rain, or the delays that spread to other stations.
+
+# Answering the Research Questions and Final Analysis
+
+In this chapter, we bring together the results of the EDA and of the methods to answer our four questions and the main research question. For each question, we first recall what the EDA shows, then what the methods confirm, and we end with a short answer. We then compare our results with the literature and show how they could be used by an operator.
+
+## Question 1: When are trains late?
+
+**What the EDA shows:** The delays follow the rhythm of the network. The delay rate peaks at the rush hours around 7 am and 5 pm on weekdays, and it is lower on weekends (@fig-heatmap). It is highest in autumn, with around 10% of late stops from September to November (@fig-month). On calm days, the October peak mostly disappears, but September and November stay high (@fig-calm-month). Most delays are small. The median delay is 1 minute, only 0.5% of the stops have 10 minutes or more, and almost three quarters of the late stops are only 3 to 5 minutes late (@fig-delay-distribution). The average delay in minutes gives the same picture as the delay rate (correlation of about 0.8), but it reacts less to rain (@fig-mean-delay).
+
+**What the methods confirm:** In the regression within each station, the delay rate is around 2.9 points lower on Saturday and 4.1 points lower on Sunday than on Monday, a bigger effect than any weather class (@tbl-regression-fe).
+
+**Answer:** Trains are late most often on weekdays at the rush hours and in autumn. The weather of the day only explains a part of the autumn peak, and most late trains are only a few minutes late.
+
+## Question 2: Where are trains late?
+
+**What the EDA shows:** The big stations are not the ones with the most delays. The delays are concentrated on some regional operators and lines, often narrow-gauge and single-track lines in the mountains or in rural regions, like in the Jura (CJ), in Graubünden (RhB) or in the Bernese Oberland (BOB). They have 15 to 20% of late stops or more, against around 9% on average (@fig-operators, @fig-top20, @fig-map). Some extreme stations are not real delays. At Davos Monstein, since 20 March 2025, the trains arrive about 3 minutes early and leave about 7 minutes late, so the planned times don't match how the trains run (@tbl-davos).
+
+**What the methods confirm:** The station and the month together explain around two thirds of the differences of delay rate between station-days (@tbl-regression-fe). When we group the stations by their delay profile, we find three kinds of stations. Most stations are punctual, about 450 lowland stations are sensitive to the rush hours and to the rain, and a small group of around 90 mountain stations is late all day, whatever the time or the weather (@tbl-station-groups, @fig-station-pca).
+
+**Answer:** The delays are concentrated on some regional lines and operators, mostly in the mountains and in rural regions, and not in the big stations. On some mountain lines the delays are always there, while in the lowlands they follow traffic and weather. Where and when a train runs matters much more than the weather.
+
+## Question 3: Does the weather increase the delays, and from which intensity?
+
+**What the EDA shows:** Rainy days have more delays than dry days (9.9% against 8.2%), and this is true in 11 of the 12 months (@fig-rain-month). The delay rate grows with rain, while wind only matters from gusts of about 40 km/h (@fig-weather-classes). Rain and strong wind on the same day, like during a storm, give the highest delay rate (@fig-rain-wind), and one single storm like Benjamin on 23 October 2025 can double the national delay rate (@tbl-worst-days). Between single station-days the correlations are below 0.1, but for the whole country the delay rate of a weekday is correlated at around 0.48 with the average rain of the day (@tbl-corr-levels).
+
+**What the methods confirm:** When we compare each station with itself in the same month, rain has a threshold effect. It adds around 1 point with 1 to 5 mm, 1.8 points with 5 to 20 mm and 2.7 points with 20 mm or more (@tbl-regression-fe), and the value for 20 mm or more stays stable when we leave out some stations or some days. A real snowfall adds around 3 points, mostly below 1000 m and also the day after (@tbl-snow-excess, @fig-snow-detail). Wind only matters from gusts of 20 m/s (72 km/h), and temperature only at the extremes. The clustering gives the same answer, with around 2.2 points on heavy rain days, 2.9 points on big snowfalls and no extra delays on calm days (@fig-weather-types). Hour by hour, around 40% more stops are late in an hour with light rain and about 65% more with 5 mm or more (@tbl-hourly-weather), and the delays stay higher for about three hours after the rain (@fig-downpour). Dry days with 30°C or more have about a quarter more late stops (@tbl-heat).
+
+**Answer:** Yes. Compared with calm days at the same station in the same month, rain, snowfall, strong wind and heat are all associated with more delays. Rain matters from the first millimetres and its effect grows with the amount of rain, while wind and temperature only matter at their extremes. Rain is mostly associated with small delays of a few minutes.
+
+## Question 4: Peak hours and mountains
+
+**What the EDA shows:** The delay rate is already highest at the rush hours (@fig-heatmap), and the mountain lines have more delays in general (@fig-operators, @tbl-snow-excess). But snow adds almost no extra delays at the stations above 1000 m (@fig-snow-detail).
+
+**What the methods confirm:** With heavy rain, the delay rate goes up by around 4 points during the peak hours, against about 2 points during the other hours, so about a third more late stops instead of a quarter (@tbl-q4, @fig-q4). In the lowlands, heavy rain adds around 2.5 points, and in the mountains even slightly less than on calm days. The mountain result also holds with altitude limits of 600 m and 1000 m. For the snowfall, the differences go in the same direction with the limit of 800 m, but the mountain result changes with the limit.
+
+**Answer:** For the heavy rain, yes for the peak hours, where the bad weather comes with the most extra delays, and no for the mountains. In our data, with the limit of 800 m, heavy rain comes with fewer extra delays in the mountains than in the lowlands. This could be because the mountain lines are prepared for difficult weather, but also because weather is harder to measure in the mountains. For the snow, our data is not enough to answer, because there are only a few snowfall days and the result changes with the altitude limit.
+
+## Answer to the main research question
+
+**Synthesis of results:** The delays depend first on when and where trains run, with more delays at the rush hours, in autumn and on some regional lines (@fig-heatmap, @fig-month, @fig-operators). The weather comes on top of this, since rainy and stormy days have more delays than calm days in almost every month (@fig-rain-month, @fig-rain-wind).
+
+The station and the month explain around two thirds of the differences between station-days (@tbl-regression-fe). Compared with the same station in the same month, a day with 20 mm of rain or more adds around 2.7 points of late stops and a real snowfall about 3 points, so about 25 to 35% more late trains. In the hours with rain, around 40 to 65% more stops are late (@tbl-hourly-weather). But these hours are rare (it rains in about 11% of the station-hours), so the excess late stops of the hours with rain or wind are only around 5.5% of the late stops of our hourly table. For the heavy rain, the extra delays are bigger during the peak hours and smaller in the mountains (@tbl-q4).
+
+**Answer:** Weather is clearly associated with more delays, but it is a small factor over the whole year. When it rains or snows, the extra delays are large and repeated, but most of the differences between station-days come from the station, the month and the time, and not from the weather.
+
+## Discussion
+
+Comparing each station with itself in the same month was necessary, because the mountain lines and the autumn have more delays and also more snow and wind. For a whole day, the effect found by @cluet_2023 between Bern and Zurich (around 6 points on rainy days) is larger than ours (at most about 2.7 points, with 20 mm or more). The effect also lasts longer in that study, around 6 hours after the rain against about 3 hours in ours. The rainy days and the trains of that study are not the same as ours (see the Related Work), so the numbers can't be compared directly, but both studies find a clear effect of the rain. The limits of our own results are discussed in the conclusion (@sec-limits).
+
+## From results to decisions {#sec-decisions}
+
+Our results could help an operator like SBB to prepare for the bad weather days. Our proposal is simple. On days when the forecast announces 20 mm of rain or more, or a real snowfall, the operator would add some margin to the timetable or extra staff on the platforms during the peak hours, in the stations of the lowlands. This is where we found the biggest extra delays (@sec-q4). The baseline to compare with is to do nothing, which is the situation in our data.
+
+```{python}
+#| label: decision-numbers
+# station-days where the action would apply: lowland stations (800 m or less), 20 mm of rain or more, or a real snowfall
+target = days[days['zone'] == 'Lowland (<= 800 m)'].copy()
+target['action_day'] = (target['precip'] >= 20) | target['snowfall']
+print("Stations:", target['BPUIC'].nunique())
+print("Share of their station-days with an action (%):", round(target['action_day'].mean() * 100, 1))
+print("Action days per station in 2025 (median):", target.groupby('BPUIC')['action_day'].sum().median())
+
+# extra delays on these days, compared with the calm days of the same station and month
+action_hours = pd.merge(hours, target[['BETRIEBSTAG', 'BPUIC', 'action_day']], on=['BETRIEBSTAG', 'BPUIC'], how='inner')
+action_hours = action_hours[action_hours['action_day']]
+print(extra_tab(action_hours, 'period'))
+peak = action_hours[action_hours['period'] == 'Peak hours']
+print("Extra late stops during the peak hours on these days in 2025:", round(peak['n_late'].sum() - peak['expected_late'].sum()))
+```
+
+The output above gives the size of the problem. In the 1,172 lowland stations of our data, around 4.6% of the station-days have so much rain or a snowfall, which is about 14 days per station in 2025. On these days, the delay rate during the peak hours is 5 points higher than on calm days of the same station and month (17.0% instead of 12.0%), which makes about 23,000 extra late stops at peak hours over the year. This is the gain that the action could bring at best, if it removed all the extra delays. In practice it would remove only a part of them. The hourly results (@sec-hourly) give a more precise rule. The action would start when rain is forecast during the peak hours and last until about three hours after the rain (@fig-downpour).
+
+We cannot say if the action is worth it, because we don't know its costs. To decide, the operator would need the cost of a few minutes of margin in the timetable (fewer trains per hour or longer travel times for everyone), the cost of extra staff on these days, how good the forecast of heavy rain and snow is one day before, and how much a late train costs to the passengers and to the operator. Our results are a proof of concept, since they show that there is a clear and repeated effect on known days. They are not yet a proof of value. For this, we would propose a pilot on a few lowland lines, compared with similar lines without the action, on the same bad weather days, like an A/B test. The delay rate during the peak hours of the pilot lines would then be followed every week, with an alert when it is more than 2 points above its usual level for the month, so that the operator can check if the action still works or if something else changed.

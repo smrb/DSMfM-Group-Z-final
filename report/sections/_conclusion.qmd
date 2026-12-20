@@ -1,0 +1,37 @@
+# Conclusion
+
+## Summary
+
+The goal of our project was to see how much the weather is linked to the delays of the trains in Switzerland, once the usual patterns of time and place are taken into account. We used the measured times of about 55 million train stops in 2025 and the daily and hourly data of the MeteoSwiss stations, for the whole year and all the Swiss train operators, and we compared each station with itself in the same month.
+
+Our main answer is that the weather is a clear but limited factor. The station and the month alone explain around two thirds of the differences between station-days, and the weather only comes on top of this. For example, a day with 20 mm of rain or more has around 2.7 points more late stops. Over the whole year, the extra late stops of the hours with rain or wind are only about 5.5% of all the late stops.
+
+### Main findings
+
+The delays are mostly a question of network and not of weather. Trains are late at the rush hours, on weekdays, in autumn and on some regional and mountain lines that have about twice as many delays as the average, and this comes back every week, also when the weather is calm. The difference between a Monday and a Sunday (around 4 points) is even larger than the effect of a day of heavy rain.
+
+But the small yearly share hides some difficult days. In an hour with rain, around 40 to 65% more stops are late than in a calm hour at the same stations, and the extra delays go down over about three hours after a downpour. A single storm like Benjamin can double the national delay rate. Rain comes mostly with small delays.
+
+The places that react the most are also not the obvious ones. Heavy rain adds more delays in the lowlands than in the mountains, and big stations like Zürich HB, Bern and Lausanne are in the group of the punctual stations. Around 450 stations, mostly in the lowlands, follow the rush hours and the rain, while about 90 stations, mostly in the mountains, are late all day whatever the weather. For the snow, our data is not enough to compare the mountains and the lowlands.
+
+We also saw that the way of comparing changes the answer. With a simple comparison, snow and wind look much worse than they are, because they are more frequent on the mountain lines that are late all year. Once each station is compared with itself, the extra delays on snowfall days go from around 5.9 points (13.7% against 7.8% on winter days without snow) to around 3 points, and the wind effect almost disappears below 72 km/h in the daily data. Without this step, we would have blamed the weather for delays that come from the line.
+
+### Practical implications
+
+Our proposal for SBB would be to plan more margin or extra staff in the lowlands at the peak hours on days with heavy rain or a snowfall, rather than adding margin to the timetable all year, with a pilot on a few lines first. The climate scenarios also announce more heavy rain and more hot days [@federalcouncil_ch2025], two conditions where we find more delays, with around 1.8 points more late stops on dry days with 30°C or more, about as much as a day with 5 to 20 mm of rain. If the network reacts in the same way, the delays linked to the weather should grow, but with one year of data we can't say by how much. So the weather does not explain why some Swiss trains are late every day, but it does explain why many trains are late on some days, and these days can usually be forecast.
+
+## Limitations {#sec-limits}
+
+**Data.** The weather comes from the closest weather station and not from the line itself. To limit this problem, we only kept the stations less than 10 km from a rain station and 20 km from a SwissMetNet station, and our results stay close when we keep only the closest stations. The daily rain is measured from 6 UTC to 6 UTC and the snow once a day, so part of the effect can fall on the next day, which is one reason why we also used the hourly weather. We only have one year of data and no data on construction works or on the causes of the delays. Our delay rate uses the bigger of the arrival and the departure delay, so it is higher than the official punctuality of SBB, which only looks at the arrival. Some stations also have planned times that don't match how the trains run, like Davos Monstein, and we kept them because we can't correct the timetables.
+
+**Methods.** Our linear model is not made for shares, and its residuals are not normal, so it gives a good average effect but should not be used to predict one station on one day. To check that our main rain result does not depend on a few stations or a few days, we computed it again each time without one fifth of the stations or of the days, like in a cross-validation. Leaving out days matters, because a storm hits many stations on the same day. The rain result stays stable, but the results on the snow rely on few days and are less certain than those on the rain. Our results also depend on some choices, like the limit of 3 minutes, the classes of rain and wind, the limit of 800 m or the number of groups of the k-means. We checked some of them, but not all.
+
+**Interpretation.** Our results are associations. Comparing each station with itself in the same month removes the effect of the line and of the season, but not the events of the same day, like works or incidents. Since we measure the weather at the station while delays spread along the lines, the real effect on the whole network is probably rather larger than what we measure. Each stop counts the same in our delay rate, so a small stop on a regional line weighs as much as a stop at Zürich HB. Our results say how often trains are late, not how many passengers are affected.
+
+## Future work
+
+Several years of data would show if the effects stay the same and give enough snowfall days to answer question 4 for the snow. With rain radar data, we could measure the rain along the line and not only at the closest weather station, which is the main limit of our data. Data on the construction works and on the causes of the delays would help to separate them from the weather, and following each train along its line would show how a delay that starts in the rain spreads to dry places. The number of passengers at each station would allow us to weigh the delays by the people affected. To test our proposal for SBB, the next step would be to use the weather forecast of the day before instead of the measured weather, since this is what an operator knows when it plans. Last, a model made for shares, like a logistic regression, and other limits than 3 minutes would be a good check of our results.
+
+## Use of AI
+
+During the development of this research project, we used ChatGPT (OpenAI), Claude Opus 5.5 (Anthropic) and DeepL for language correction, translation, text refinement, code completion, code generation assistance and the discussion of some analysis ideas. All AI-generated suggestions, text, and code were reviewed, validated, and, where necessary, modified before inclusion in the final work.

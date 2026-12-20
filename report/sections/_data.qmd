@@ -1,0 +1,220 @@
+# Data
+
+## Sources
+Our analysis combines three public datasets, all freely available online, and a map of the Swiss cantons for the figures.
+
+#### Train data (Ist-Daten) {.unnumbered}
+This is our main dataset. It is published by opentransportdata.swiss and contains one row for every stop of every public transport vehicle in Switzerland, each day, with the scheduled and actual arrival and departure times. We use the 12 monthly files of 2025 (version 1). Because these files are very large (around 600 MB per month), we did not keep the raw data. Instead, a Python script downloaded each monthly ZIP file, read it day by day and summarised the result by day, station, hour and operator. Each month was then saved as a compact Parquet file in `data/processed/`. The same script also saved the delay of every single stop in a second set of 12 Parquet files (`data/processed/istdaten_stops/`), so that we can look at the exact size of the delays and not only at the number of late stops. The code for this download and summary step was generated with the help of Claude Opus 5.5, then checked and run by our group. The data comes from the [actual data archive of opentransportdata.swiss](https://archive.opentransportdata.swiss/actual_data_archive.html), accessed on 03.11.2026 [@opentransportdata_istdaten].
+
+#### Stations (DiDok) {.unnumbered}
+This dataset lists all public transport stops in Switzerland with their name, canton, GPS coordinates and altitude. We use it to locate each train station, to draw maps and to find the nearest weather station. The data comes from [SBB Open Data, service points (DiDok)](https://data.sbb.ch/explore/dataset/dienststellen-gemass-opentransportdataswiss/), accessed on 03.11.2026 [@sbb_didok].
+
+#### Weather (MeteoSwiss) {.unnumbered}
+We use the daily measurements of two networks of weather stations. From SwissMetNet we take the daily mean temperature, the total precipitation, the maximum wind gust and the snow depth, and the precipitation network only measures precipitation but has more stations. We also downloaded the hourly measurements of 2025 of the same stations. It comes from [MeteoSwiss SwissMetNet](https://data.geo.admin.ch/browser/index.html#/collections/ch.meteoschweiz.ogd-smn) and the [MeteoSwiss precipitation network](https://data.geo.admin.ch/browser/index.html#/collections/ch.meteoschweiz.ogd-smn-precip), accessed on 03.11.2026 [@meteoswiss_ogd].
+
+#### Map of the cantons {.unnumbered}
+For the maps, we downloaded once the borders of the 26 cantons as a GeoJSON file from the [click_that_hood project of Code for Germany](https://github.com/codeforgermany/click_that_hood/blob/main/public/data/switzerland.geojson), accessed on 08.12.2026, and saved it in `data/raw/`. We only use it as a background behind the stations.
+
+## Description
+
+#### Train data {.unnumbered}
+The raw Ist-Daten files are CSV files with one row per stop, and there are a lot more columns than what we need, so we only kept some of them. We took the day (`BETRIEBSTAG`), the station code (`BPUIC`), that we use to link each stop with the station list, the operator (`BETREIBER_ABK`) and the type of transport (`PRODUKT_ID`), to keep only the trains. There are also two yes/no columns that say if a train was cancelled (`FAELLT_AUS_TF`) or if it just passed through the station without stopping (`DURCHFAHRT_TF`). For the arrival and the departure, there is the planned time (`ANKUNFTSZEIT`, `ABFAHRTSZEIT`), the actual time (`AN_PROGNOSE`, `AB_PROGNOSE`) and a status (`AN_PROGNOSE_STATUS`, `AB_PROGNOSE_STATUS`). The status was important for us, because it says if the "actual" time was really measured or if it is only a forecast. All the times are saved as text (`day.month.year hour:minute`), so we had to change them into dates in Python.
+
+After the summary, the train data has one row per day, station, hour and operator. For each row we have the number of trains that stopped (`n_stops`), how many of them were late (`n_late`), the total delay in minutes (`total_delay_min`) and the biggest delay (`max_delay_min`). The delay rate is just `n_late / n_stops`.
+
+The detailed files have one row per train stop, with the day (`BETRIEBSTAG`), the station (`BPUIC`), the hour, the operator, the delay at the arrival (`arrival_delay`) and at the departure (`departure_delay`) in minutes, the delay of the stop (`delay_min`, the bigger one of the two) and if the stop is late (`is_late`). We checked that they give exactly the same number of stops and late stops as the summary files.
+
+#### Stations {.unnumbered}
+In the DiDok file there is one row per stop. We took the station code (`number`), the name (`designationOfficial`), the country (`isoCountryCode`), the canton (`cantonAbbreviation`), the GPS coordinates (`geopos`) and the altitude (`height`). With the `validTo` column we also removed the stations that are not used anymore.
+
+#### Weather {.unnumbered}
+In the MeteoSwiss files, one row is one weather station on one day. We used three measures, the mean temperature at 2 m (`tre200d0`, in °C), the total rain (`rre150d0`, in mm) and the strongest wind gust (`fkl010d1`, in m/s). The daily rain is measured from 6 UTC to 6 UTC the next day, so it also includes the following night. For the snow, we use the snow depth measured every morning at 6 UTC (`htoautd0`, in cm), which only 71 SwissMetNet stations measure. In the hourly files, one row is one weather station in one hour, and we use the rain of the hour (`rre150h0`, in mm), the mean and maximum temperature of the hour (`tre200h0` and `tre200hx`, in °C) and the strongest gust of the hour (`fkl010h1`, in m/s). Their time is in UTC and marks the end of the hour. There is also another file with the name, canton, altitude and coordinates of each weather station, which we needed to find the closest one to each train station.
+
+#### Datasets used in the analysis {.unnumbered}
+At the end, we have four tables. The first one is the train data joined with the station list, with only Swiss stations and Swiss train operators. We use it to see when and where trains are late. The second one is with the weather. Here we grouped the trains by station and day. The third table is the same as the second one, with the snow of the closest station that measures it (at most 20 km). The fourth table is built in @sec-hourly. It goes back to the hours of the train data and adds the hourly weather of the same two weather stations. @tbl-overview gives an overview of the four tables.
+
+| | Train data | Trains and weather | Trains, weather and snow | Trains and hourly weather |
+|---|---|---|---|---|
+| Used for | Exploratory analysis | Weather analysis | Snow and models | Hourly weather and heat |
+| One row per | Day, station, hour and operator | Station and day | Station and day | Station, day and hour |
+| Rows | 12,562,346 | 508,374 | 483,979 | 9,418,488 |
+| Columns | 15 | 15 | 21 | 24 |
+| Period | 1 Jan to 31 Dec 2025 | 1 Jan to 31 Dec 2025 | 1 Jan to 31 Dec 2025 | 1 Jan to 31 Dec 2025, 5 am to midnight |
+| Train stations | 1,679 in 26 cantons | 1,531 | 1,463 | 1,531 |
+| Other coverage | 54,639,036 stops, 33 operators | At most 10 km from a rain station and 20 km from a SwissMetNet station | At most 20 km from a snow station | 49,963,605 stops, same weather stations as the weather table |
+| Key variables | `BETRIEBSTAG`, `BPUIC`, `station_name`, `canton`, `lat`, `lon`, `hour`, `BETREIBER_ABK`, `n_stops`, `n_late`, `late_rate` | `late_rate`, `precip` (mm), `temp` (°C), `gust` (m/s), `dist_precip_km`, `dist_smn_km` | Same as the weather table, plus `snow_depth` (cm), `fresh_snow` (cm), `station_snow`, `altitude_snow`, `dist_snow_km` | `hour`, `rain_h` (mm), `temp_h` (°C), `gust_h` (m/s), the rain of the hours before and after, `expected_late` |
+
+: Overview of the four tables used in the analysis {#tbl-overview}
+
+## Loading Data
+
+We load our data with the same code and the same relative paths (`../data/...`) as in our notebook, so the code works on any computer that has the project folder. We use four kinds of files. The first ones are the 12 monthly Parquet files with the train data. The second ones are the 12 monthly Parquet files with the delay of every stop, which we use in the EDA (@sec-delay-size). Then there is the station list (DiDok), a CSV file where the columns are separated by a semicolon. We add `low_memory=False` because some columns have both numbers and text. Last, there is the table with trains and weather, which we made in our notebook (in `src/`) and saved as a Parquet file. This way, we don't have to download all the weather data again every time we build the report. We made a second version of this table with the snow (`delays_weather_snow_station_day.parquet`), which we load in the EDA (@sec-snow).
+
+```{python}
+#| label: load-data
+import re
+import requests
+import subprocess
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+from pathlib import Path
+
+sns.set_theme(style='whitegrid')
+```
+
+```{python}
+didok = pd.read_csv("../data/raw/DiDok.csv", sep=';', low_memory=False) # some columns mix numbers and text
+
+```
+
+```{python}
+url_base = "https://archive.opentransportdata.swiss/"
+folder_agg = Path("../data/processed/istdaten_agg_clean")# one row per day, station, hour and operator
+folder_stops = Path("../data/processed/istdaten_stops")# one row per stop
+tmp_folder = Path("/tmp/tmp_istdaten")
+for f in [folder_agg, folder_stops, tmp_folder]:
+    f.mkdir(parents=True, exist_ok=True)
+
+my_cols = ['BETRIEBSTAG', 'BETREIBER_ABK', 'PRODUKT_ID', 'BPUIC',
+           'ANKUNFTSZEIT', 'AN_PROGNOSE', 'AN_PROGNOSE_STATUS',
+           'ABFAHRTSZEIT', 'AB_PROGNOSE', 'AB_PROGNOSE_STATUS',
+           'FAELLT_AUS_TF', 'DURCHFAHRT_TF']
+```
+
+```{python}
+#| output: false
+parts = [pd.read_parquet(f) for f in sorted(folder_agg.glob("*.parquet"))]
+df_all = pd.concat(parts)
+
+df_all['month'] = df_all['BETRIEBSTAG'].dt.month
+df_all['weekday_num'] = df_all['BETRIEBSTAG'].dt.dayofweek # 0 = monday
+df_all.head()
+```
+
+```{python}
+#| label: load-weather-table
+#| output: false
+# read the saved file again (this is also how the report loads it)
+data = pd.read_parquet("../data/processed/delays_weather_station_day.parquet")
+data.head()
+```
+
+## Wrangling
+
+### General Transformations
+
+We prepared the data in three steps. Steps 1 and 3 are done in our notebook (`src/`), because they need to download big files, and step 2 is done here in the report.
+
+#### Step 1: Cleaning the train data {.unnumbered}
+We kept only the trains, and we removed the cancelled trains and the trains that pass through a station without stopping, because there is no delay to measure for them. For each stop, we computed the delay as the actual time minus the planned time, for the arrival and the departure, and we kept the bigger one. A stop is late if the delay is 3 minutes or more. SBB only looks at the arrival, so our delay rate (around 9%) is higher than in the official figures. To check, we looked at the first day of 2025. The raw file had 1,614,510 rows, and 139,168 train stops were kept. We also checked that the final data has the 365 days of the year and no duplicates.
+
+#### Step 2: Adding the stations {.unnumbered}
+We cleaned the DiDok station list (Swiss stations still in use, with a canton and coordinates) and we joined it with the train data using the station code. The stops abroad are removed with the join. We also kept only the Swiss train operators.
+
+```{python}
+#| label: data-wrangling
+st = didok[(didok['isoCountryCode'] == 'CH') & (didok['validTo'] == '9999-12-31')] # 9999-12-31 = stop still in use
+st = st.dropna(subset=['geopos', 'cantonAbbreviation']).copy()
+print(len(st), "Swiss stops (all means of transport)")
+
+st[['lat', 'lon']] = st['geopos'].str.extract(r'([\d\.]+), ([\d\.]+)').astype(float)
+st['BPUIC'] = pd.to_numeric(st['number'], errors='coerce') # same code as BPUIC in the Ist-Daten
+st = st.dropna(subset=['BPUIC'])
+st['BPUIC'] = st['BPUIC'].astype(int)
+st = st.drop_duplicates(subset='BPUIC') # same station can be there more than once
+
+stations = st[['BPUIC', 'designationOfficial', 'cantonAbbreviation', 'lat', 'lon']]
+stations.columns = ['BPUIC', 'station_name', 'canton', 'lat', 'lon']
+print(len(stations), "Swiss stations (all means of transport)")
+```
+
+```{python}
+df = pd.merge(df_all, stations, on='BPUIC', how='inner')
+print("Rows before the join:", len(df_all), "| after:", len(df), "| lost:", round((1 - len(df) / len(df_all)) * 100, 1), "%")
+```
+
+```{python}
+ch_operators = ['SBB', 'CFF', 'FFS', 'BLS', 'SOB', 'MGB', 'RhB', 'ZB', 'TPF', 'TRN', 'TMR',
+                'RBS', 'MBC', 'TRAVYS', 'NStCM', 'MOB', 'CJ', 'ASM', 'AB', 'FB', 'AVA', 'THURBO',
+                'TPC', 'SZU', 'RA', 'LEB', 'FLP', 'MVR', 'BOB']
+
+# most operators have a suffix ("BLS-bls"), so we compare the part before the "-"
+df = df[df['BETREIBER_ABK'].str.split('-').str[0].isin(ch_operators)].copy()
+
+df['late_rate'] = df['n_late'] / df['n_stops'] * 100
+print(len(df), "summary rows")
+print("Yearly delay rate (Swiss operators, Swiss stations):", round(df['n_late'].sum() / df['n_stops'].sum() * 100, 2), "%")
+```
+
+With the join, we only lose about 0.5% of the rows (from 12,676,326 to 12,612,411), so almost all the stops are in Switzerland. After keeping only the Swiss operators, 12,563,092 rows are left.
+
+#### Step 3: Adding the weather {.unnumbered}
+The weather stations are not at the train stations, so we linked each train station to the closest one, that is the closest station of both networks for the rain, and the closest SwissMetNet station for the temperature and the wind. Then we grouped the train data by station and day and added the daily weather of that day (rain, mean temperature and strongest gust). We removed the station-days with less than 30 stops, and the train stations that are more than 10 km from a rain station or 20 km from a SwissMetNet station, because the weather there could be too different. This gives the `data` table that we loaded above.
+
+### Spotting Mistakes and Missing Data
+
+Not every stop has a real measured time. On 1 January 2025 for example, the raw file had 1,614,510 rows (all types of transport). For 199,946 of them the time was only a forecast, for 8,613 it was unknown, and 93,941 had no status at all. Our first idea was to count a missing delay as 0, but then the trains would look more punctual than they really are. So we removed these stops.
+
+Some actual times have the seconds and some don't, so with only one format, a part of the dates could not be read. We fixed it by trying both formats.
+
+At first our operator filter used the exact names, but most operators have a suffix in the data ("BLS-bls"), so big operators like BLS were removed. We fixed it by comparing only the part before the "-".
+
+For the stations, some rows of the DiDok list have no coordinates or no canton. We couldn't put them on a map or link them to a weather station, so we removed them.
+
+MeteoSwiss splits it into a "historical" and a "recent" file, and the two overlap, so some days were there twice and we removed the duplicates. Some station-days also have missing values, for example when a station didn't measure the wind that day. In the weather table, 1,521 of the 509,895 station-days (0.3%) were lost because the rain, the temperature or the gust of that day was missing, and in the snow table, 30,130 station-days (6.2%) have no snow depth. We didn't want to guess these values, so we left these days out of the weather analysis.
+
+```{python}
+#| label: missing-weather
+# station-days before we removed the days without weather (the stations in data are the ones close to a weather station)
+sd_before = df.groupby(['BETRIEBSTAG', 'BPUIC'])['n_stops'].sum().reset_index()
+sd_before = sd_before[(sd_before['n_stops'] >= 30) & sd_before['BPUIC'].isin(data['BPUIC'])]
+n_lost = len(sd_before) - len(data)
+print("Station-days before:", len(sd_before), "| without weather:", n_lost, f"({n_lost / len(sd_before) * 100:.1f}%)")
+```
+
+### Listing Anomalies and Outliers {#sec-outliers}
+
+```{python}
+#| label: outliers-weather
+# weather and delay rate by station and day
+print(data[['late_rate', 'precip', 'temp', 'gust']].describe().round(1))
+```
+
+The weather values look normal for Switzerland. The daily mean temperature goes from -21.2°C to 28.6°C, the biggest daily rain is around 165 mm and the strongest gust is 45.7 m/s (around 165 km/h), which happens on mountain stations. These are real extreme days, and they are exactly what we want to study, so we kept them.
+
+```{python}
+#| label: outliers
+# biggest delay of each row (minutes)
+print(df['max_delay_min'].describe().round(1))
+
+# delays of about one day = date error around midnight
+print((df['max_delay_min'] < -60).sum(), "rows with a delay below -60 min")
+print((df['max_delay_min'] > 1000).sum(), "rows with a delay above 1000 min")
+
+# we remove them
+errs = (df['max_delay_min'] < -60) | (df['max_delay_min'] > 1000)
+print(df.loc[errs, 'n_stops'].sum(), "stops removed")
+df = df[~errs].copy()
+print(len(df), "rows left")
+print(df['max_delay_min'].describe().round(1))
+```
+
+The smallest value of `max_delay_min` is around -1,460 minutes and the biggest around +1,444 minutes. Both are close to 1,440 minutes, which is exactly one day. So these are probably not real delays, but date errors around midnight. For example, a train planned at 23:58 that arrives at 00:02 could be saved with the wrong day, which gives a delay of almost -24 hours instead of +4 minutes. Only 737 rows have a delay below -60 minutes and 9 rows above 1,000 minutes, out of 12,563,092. Since we can't know the real delay of these stops, we removed these 746 rows (861 stops). It doesn't change the results, because it is less than 0.01% of the data. `max_delay_min` goes from -60 to around 790 minutes, which can be a real very late train. Later, with the detailed files, we found that some summary rows still hide a stop with such a date error, because only the biggest delay of the row is checked. This doesn't change the delay rate, but it changes the average delay, so we removed these stops one by one when we computed the average delay (@sec-mean-delay).
+
+These errors are not a big problem because our main measure is the delay rate. A stop is just late or not late, so a delay of 50 minutes counts the same as a delay of 4 minutes. The bigger risk is the stations with very few trains, where one late train can give a delay rate of 50% or 100%. That's why in the weather analysis we only keep the days where a station had at least 30 train stops.
+
+We kept the delays of 60 minutes or more, but we checked them first.
+
+```{python}
+#| label: big-delays
+# rows with a stop of 60 minutes of delay or more
+very_late = df[df['max_delay_min'] >= 60]
+print(len(very_late), "rows of", len(df), "(" + str(round(len(very_late) / len(df) * 100, 2)) + "%)")
+print("Days:", very_late['BETRIEBSTAG'].nunique(), "| stations:", very_late['BPUIC'].nunique())
+
+# days with the most rows of 60 minutes or more
+print(very_late.groupby('BETRIEBSTAG').size().sort_values(ascending=False).head(5))
+```
+
+Only 3,826 rows of the train data (0.03%) have a stop with 60 minutes of delay or more, and in the detailed files it is 0.008% of the stops. They are spread over 349 days and 548 stations, so they don't come from one error in a single file or at a single station. We kept them, because a delay of one hour or more can be real, for example after a breakdown, an accident or a storm, and we have no way to tell a real one from an error. In the delay rate, they count like any other late stop, so they can't change our results much. In an average, they would weigh a lot more than the other late stops. This is why we look at the size of the delays separately (@sec-delay-size), and why we use the delay rate for the weather.
